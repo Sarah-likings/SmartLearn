@@ -1,0 +1,16 @@
+.venv/
+node_modules/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.env
+.pytest_cache/
+*.log
+*.db
+*.sqlite*
+data/uploads/*
+data/vector_store/*
+!data/uploads/.gitkeep
+!data/vector_store/.gitkeep
