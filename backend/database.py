@@ -128,6 +128,10 @@ def get_course_chunks(course_id: str, chapter_id: str | None = None) -> list[dic
                    chunk.page_start AS page_start,
                    chunk.page_end AS page_end,
                    chunk.embedding AS embedding,
+                   chunk.embedding_model AS embedding_model,
+                   chunk.embedding_dimensions AS embedding_dimensions,
+                   chunk.embedding_signature AS embedding_signature,
+                   chunk.embedding_text_hash AS embedding_text_hash,
                    chunk.content AS content
             ORDER BY document.title, chunk.index
             """,
@@ -452,12 +456,6 @@ def set_course_published(course_id: str, published: bool) -> dict | None:
     settings = get_settings()
     driver = GraphDatabase.driver(settings.neo4j_uri, auth=(settings.neo4j_username, settings.neo4j_password))
     try:
-        if published:
-            driver.execute_query("""
-                MATCH (:Course {course_id: $course_id})-[:HAS_KNOWLEDGE_POINT]->(point:KnowledgePoint)
-                WHERE coalesce(point.status, 'candidate') = 'candidate'
-                SET point.status = 'approved', point.reviewed_at = datetime(), point.reviewed_by = 'course-publish'
-            """, course_id=course_id, database_=settings.neo4j_database)
         result = driver.execute_query("""
             MATCH (course:Course {course_id: $course_id})
             SET course.published = $published, course.published_at = CASE WHEN $published THEN datetime() ELSE NULL END
@@ -631,7 +629,7 @@ def get_relation_course_id(relation_id: str) -> str | None:
         driver.close()
 
 
-def extract_keyword_knowledge(course_id: str, chapter_id: str | None = None) -> dict[str, int]:
+def extract_demo_knowledge(course_id: str, chapter_id: str | None = None) -> dict[str, int]:
     settings = get_settings()
     driver = GraphDatabase.driver(
         settings.neo4j_uri,
@@ -669,6 +667,7 @@ def extract_keyword_knowledge(course_id: str, chapter_id: str | None = None) -> 
                 """
                 MATCH (course:Course {course_id: $course_id})-[:HAS_DOCUMENT]->(document:Document)-[:HAS_CHUNK]->(chunk:Chunk)
                 OPTIONAL MATCH (document)-[:IN_CHAPTER]->(chapter:Chapter)
+                WITH course, chunk, chapter
                 WHERE chunk.content CONTAINS $name AND ($chapter_id IS NULL OR chapter.chapter_id = $chapter_id)
                 WITH course, chunk
                 MERGE (point:KnowledgePoint {knowledge_id: $knowledge_id})
@@ -678,7 +677,7 @@ def extract_keyword_knowledge(course_id: str, chapter_id: str | None = None) -> 
                 RETURN count(point) AS count
                 """,
                 course_id=course_id,
-                knowledge_id=f"kp-auto-{name}",
+                knowledge_id=f"kp-demo-{course_id}-{name}",
                 name=name,
                 point_type=point_type,
                 chapter_id=chapter_id,
@@ -842,7 +841,9 @@ def get_knowledge_relations(course_id: str, approved_only: bool = False, chapter
         result = driver.execute_query(f"""
             {relation_match}{relation_filter}
             RETURN elementId(r) AS relation_id, a.knowledge_id AS source_id, a.name AS source_name,
-                   type(r) AS relation_type, b.knowledge_id AS target_id, b.name AS target_name
+                   type(r) AS relation_type, b.knowledge_id AS target_id, b.name AS target_name,
+                   r.evidence AS evidence, r.chunk_id AS chunk_id, r.page_start AS page_start,
+                   r.page_end AS page_end, r.document_title AS document_title
             ORDER BY source_name, relation_type, target_name
         """, course_id=course_id, chapter_id=chapter_id, database_=settings.neo4j_database)
         return [dict(record) for record in result.records]
@@ -911,5 +912,3 @@ def delete_knowledge_relation(relation_id: str, course_id: str | None = None) ->
         return bool(result.records and result.records[0]["count"])
     finally:
         driver.close()
-
-
