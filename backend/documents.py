@@ -13,6 +13,23 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
+def _extract_pdf_page(page) -> tuple[str, bool, str | None]:
+    native_text = page.get_text("text").replace("�", "").strip()
+    # A title does not mean text embedded in an image was extracted.
+    sparse_image_page = len("".join(native_text.split())) < 80 and bool(page.get_images())
+    if native_text and not sparse_image_page:
+        return native_text, False, None
+    try:
+        text_page = page.get_textpage_ocr(language="chi_sim+eng", dpi=180, full=True)
+        ocr_text = page.get_text("text", textpage=text_page).replace("�", "").strip()
+        if ocr_text:
+            text = ocr_text if native_text in ocr_text else native_text + "\n" + ocr_text
+            return text.strip(), True, None
+        return native_text, False, "OCR 未识别出额外文字"
+    except Exception as exc:
+        return native_text, False, str(exc)
+
+
 async def save_and_extract_document(file: UploadFile, course_id: str = "course-ai-intro", chapter_id: str | None = None) -> dict[str, int | str]:
     if not file.filename:
         raise ValueError("文件名不能为空")
@@ -36,14 +53,10 @@ async def save_and_extract_document(file: UploadFile, course_id: str = "course-a
             pages = len(document)
             page_texts = []
             for page_number, page in enumerate(document, 1):
-                page_text = page.get_text('text').replace("�", "").strip()
-                if not page_text:
-                    try:
-                        text_page = page.get_textpage_ocr(language="chi_sim+eng", dpi=180, full=True)
-                        page_text = page.get_text('text', textpage=text_page).replace("�", "").strip()
-                        ocr_used = ocr_used or bool(page_text)
-                    except Exception as exc:
-                        ocr_error = str(exc)
+                page_text, used, error = _extract_pdf_page(page)
+                ocr_used = ocr_used or used
+                if error:
+                    ocr_error = error
                 page_texts.append((page_number, page_text))
         text = "\n\n".join(f"[第{page_number}页]\n{page_text}" for page_number, page_text in page_texts)
         for page_number, page_text in page_texts:
@@ -116,6 +129,7 @@ async def save_and_extract_document(file: UploadFile, course_id: str = "course-a
         "text_length": len(text),
         "chunks": len(chunk_items),
         "ocr_used": ocr_used if extension == ".pdf" else False,
+        "warning": f"部分页面 OCR 未完成：{ocr_error}" if extension == ".pdf" and ocr_error else "",
     }
 
 

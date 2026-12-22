@@ -76,6 +76,20 @@ def delete_course_details(course_id: str) -> int:
     return result.deleted_count
 
 
+def delete_course_data(course_id: str) -> int:
+    """Remove MongoDB course data; unavailable storage must not imply success."""
+    collection = _collection()
+    if collection is None:
+        raise RuntimeError("MongoDB 暂时不可用，课程未删除，请稍后重试")
+    try:
+        database = collection.database
+        return sum(database[name].delete_many({"course_id": course_id}).deleted_count
+                   for name in ("knowledge_details", "course_versions", "diagnostic_questions",
+                                "diagnostic_attempts", "learning_assessments"))
+    except Exception as exc:
+        raise RuntimeError("课程关联数据清理未完成，请稍后重试删除") from exc
+
+
 def _versions_collection():
     try:
         from pymongo import MongoClient

@@ -14,3 +14,10 @@ data/uploads/*
 data/vector_store/*
 !data/uploads/.gitkeep
 !data/vector_store/.gitkeep
+.env.*
+!.env.example
+dist/
+.test-deps/
+tmp/
+delivery/
+docker-compose.override.yml

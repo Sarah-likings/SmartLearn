@@ -47,7 +47,7 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
-def ensure_default_admin() -> None:
+def ensure_demo_admin() -> None:
     with get_engine().begin() as connection:
         connection.execute(text("""
             CREATE TABLE IF NOT EXISTS users (
@@ -59,6 +59,16 @@ def ensure_default_admin() -> None:
               status ENUM('active', 'disabled') NOT NULL DEFAULT 'active',
               created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
               updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            )
+        """))
+        connection.execute(text("""
+            CREATE TABLE IF NOT EXISTS account_bindings (
+              user_id BIGINT PRIMARY KEY,
+              identity_number VARCHAR(40) NULL UNIQUE,
+              phone VARCHAR(11) NOT NULL UNIQUE,
+              phone_verified BOOLEAN NOT NULL DEFAULT FALSE,
+              created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              CONSTRAINT fk_binding_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             )
         """))
         connection.execute(text("""
@@ -122,15 +132,22 @@ def ensure_default_admin() -> None:
             )
         """))
         row = connection.execute(text("SELECT id, password_hash FROM users WHERE username = :username"), {"username": "admin"}).mappings().first()
-        if not row:
+        if row and row["password_hash"] != "demo-only":
+            return
+        password = get_settings().admin_initial_password
+        if len(password.strip()) < 12:
+            raise RuntimeError("首次启动请设置至少 12 个字符的 ADMIN_INITIAL_PASSWORD")
+        params = {"username": "admin", "password_hash": hash_password(password)}
+        if row:
+            connection.execute(text("""
+                UPDATE users SET password_hash=:password_hash
+                WHERE username=:username AND password_hash='demo-only'
+            """), params)
+        else:
             connection.execute(text("""
                 INSERT INTO users (username, password_hash, display_name, role, status)
-                VALUES (:username, :password_hash, :display_name, 'admin', 'active')
-            """), {"username": "admin", "password_hash": hash_password("admin123"), "display_name": "系统管理员"})
-        else:
-            connection.execute(text("UPDATE users SET display_name=:display_name WHERE id=:id"), {"id": row["id"], "display_name": "系统管理员"})
-            if not str(row["password_hash"]).startswith("pbkdf2_sha256$"):
-                connection.execute(text("UPDATE users SET password_hash=:password_hash, status='active', role='admin' WHERE id=:id"), {"id": row["id"], "password_hash": hash_password("admin123")})
+                VALUES (:username, :password_hash, '系统管理员', 'admin', 'active')
+            """), params)
 
 
 def login_user(username: str, password: str) -> dict | None:
@@ -140,9 +157,44 @@ def login_user(username: str, password: str) -> dict | None:
             FROM users WHERE username = :username AND password_hash = :legacy_hash
         """), {"username": username, "legacy_hash": "__never__"}).first()
         full = connection.execute(text("SELECT id, username, display_name, role, status, password_hash FROM users WHERE username = :username"), {"username": username}).mappings().first()
+        if not full:
+            full = connection.execute(text("""
+                SELECT u.id, u.username, u.display_name, u.role, u.status, u.password_hash
+                FROM users u JOIN account_bindings b ON b.user_id = u.id
+                WHERE b.phone = :phone
+            """), {"phone": username}).mappings().first()
     if not full or full["status"] != "active" or not verify_password(password, full["password_hash"]):
         return None
     return {key: full[key] for key in ("id", "username", "display_name", "role")}
+
+
+def register_user(role: str, identity_number: str, phone: str, password: str) -> dict:
+    """Create the account and unverified phone binding in one transaction."""
+    if role not in {"teacher", "student"} or (role == "student" and not identity_number):
+        raise ValueError("请选择教师或学生；学生必须填写学号")
+    username = identity_number or phone
+    password_hash = hash_password(password)
+    with get_engine().begin() as connection:
+        # Prevent login aliases colliding with pre-existing administrator-created accounts.
+        taken = connection.execute(text("""
+            SELECT id FROM users WHERE username IN (:username, :phone)
+            UNION ALL
+            SELECT user_id FROM account_bindings WHERE phone IN (:username, :phone)
+                OR identity_number = :username
+        """), {"username": username, "phone": phone}).first()
+        if taken:
+            raise ValueError("学号、教师编号或手机号已被使用，请直接登录或联系管理员")
+        result = connection.execute(text("""
+            INSERT INTO users (username, password_hash, display_name, role, status)
+            VALUES (:username, :password_hash, :display_name, :role, 'active')
+        """), {"username": username, "password_hash": password_hash,
+               "display_name": ("学生" if role == "student" else "教师") + username[-4:], "role": role})
+        user_id = result.lastrowid
+        connection.execute(text("""
+            INSERT INTO account_bindings (user_id, identity_number, phone, phone_verified)
+            VALUES (:user_id, :identity_number, :phone, FALSE)
+        """), {"user_id": user_id, "identity_number": identity_number or None, "phone": phone})
+    return {"username": username, "role": role, "phone_verified": False}
 
 def create_session(user: dict) -> str:
     token = secrets.token_urlsafe(32)
@@ -385,6 +437,8 @@ def list_audit_logs(limit: int = 200) -> list[dict]:
 
 def create_user(username: str, password: str, display_name: str, role: str) -> dict:
     with get_engine().begin() as connection:
+        if connection.execute(text("SELECT user_id FROM account_bindings WHERE phone=:name OR identity_number=:name"), {"name": username}).first():
+            raise ValueError("该账号与已登记的学号、教师编号或手机号冲突")
         result = connection.execute(text("""
             INSERT INTO users (username, password_hash, display_name, role, status)
             VALUES (:username, :password_hash, :display_name, :role, 'active')
@@ -394,6 +448,9 @@ def create_user(username: str, password: str, display_name: str, role: str) -> d
 
 def update_user(user_id: int, role: str, status: str, display_name: str) -> bool:
     with get_engine().begin() as connection:
+        current = connection.execute(text("SELECT username FROM users WHERE id=:id"), {"id": user_id}).mappings().first()
+        if current and current["username"] == "admin" and (role != "admin" or status != "active"):
+            raise ValueError("内置管理员不能被禁用或修改身份")
         result = connection.execute(text("UPDATE users SET role=:role, status=:status, display_name=:display_name WHERE id=:id"), {"id": user_id, "role": role, "status": status, "display_name": display_name})
         updated = result.rowcount > 0
     if updated:

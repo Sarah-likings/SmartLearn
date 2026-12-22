@@ -7,4 +7,10 @@ frontend/dist
 data/uploads/*
 data/vector_store/*
 .git
+.test-deps
+tmp
 .gitignore
+
+delivery/
+.env.*
+!.env.example

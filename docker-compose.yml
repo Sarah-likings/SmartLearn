@@ -49,10 +49,13 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     container_name: smartlearn-backend
+    volumes:
+      - ./data/uploads:/app/data/uploads
     restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-}
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: root
