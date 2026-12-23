@@ -9,11 +9,10 @@ from urllib.parse import urlsplit, urlunsplit
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
-from neo4j import GraphDatabase
 from neo4j.exceptions import DriverError, Neo4jError
 
 from backend.config import get_settings
-from backend.database import extract_demo_knowledge, get_course_chunks
+from backend.database import extract_demo_knowledge, get_course_chunks, get_neo4j_driver, lexical_chunks
 from backend.mongo_store import get_knowledge_detail, save_knowledge_detail
 
 
@@ -268,91 +267,87 @@ def _supplement_extracted_points(chunks: list[dict], extracted: list[tuple[dict,
 
 def _save_extraction(course_id: str, chunks: list[dict], extracted: list[tuple[dict, dict]]) -> dict[str, int | str]:
     settings = get_settings()
-    driver = GraphDatabase.driver(settings.neo4j_uri, auth=(settings.neo4j_username, settings.neo4j_password))
+    driver = get_neo4j_driver()
     point_ids: dict[str, str] = {}
-    created_points = 0
     created_mentions = 0
     created_relations = 0
     details: dict[str, dict] = {}
-    try:
-        for chunk, result in extracted:
-            points, relations = _normalise_result(result, chunk["content"])
-            for point in points:
-                knowledge_id = point_ids.setdefault(point["name"], _knowledge_id(course_id, point["name"]))
-                detail = details.setdefault(point["name"], {
-                    "name": point["name"], "type": point["type"], "summary": point["summary"],
-                    "explanation": point["explanation"], "key_points": [], "examples": [], "source_chunks": [],
-                })
-                if point["summary"] and not detail["summary"]:
-                    detail["summary"] = point["summary"]
-                if point["explanation"] and len(point["explanation"]) > len(detail["explanation"]):
-                    detail["explanation"] = point["explanation"]
-                detail["key_points"] = list(dict.fromkeys(detail["key_points"] + point["key_points"]))[:8]
-                detail["examples"] = list(dict.fromkeys(detail["examples"] + point["examples"]))[:5]
-                detail["source_chunks"].append({
-                    "chunk_id": chunk["chunk_id"], "title": chunk["document_title"],
-                    "page_start": chunk.get("page_start"), "page_end": chunk.get("page_end"),
-                    "evidence": point["evidence"],
-                })
-                record = driver.execute_query("""
-                    MATCH (course:Course {course_id: $course_id})
-                    MERGE (point:KnowledgePoint {knowledge_id: $knowledge_id})
-                    ON CREATE SET point.created_at = datetime()
-                    SET point.name = $name, point.type = $point_type,
-                        point.status = 'candidate',
-                        point.confidence = $confidence,
-                        point.source = 'llm-extraction'
-                    MERGE (course)-[:HAS_KNOWLEDGE_POINT]->(point)
-                    WITH point
-                    MATCH (chunk:Chunk {chunk_id: $chunk_id})
-                    MERGE (chunk)-[mention:MENTIONS]->(point)
-                    SET mention.confidence = $confidence, mention.source = 'llm-extraction', mention.evidence = $evidence
-                    RETURN count(point) AS count
-                """, course_id=course_id, knowledge_id=knowledge_id, name=point["name"],
-                    point_type=point["type"], confidence=point["confidence"], chunk_id=chunk["chunk_id"], evidence=point["evidence"],
-                    database_=settings.neo4j_database)
-                if record.records and record.records[0]["count"]:
-                    created_points += 1
-                    created_mentions += 1
-        for chunk, result in extracted:
-            _, relations = _normalise_result(result, chunk["content"])
-            for relation in relations:
-                source_id = point_ids.get(relation["source"])
-                target_id = point_ids.get(relation["target"])
-                if not source_id or not target_id:
-                    continue
-                record = driver.execute_query(f"""
-                    MATCH (source:KnowledgePoint {{knowledge_id: $source_id}}),
-                          (target:KnowledgePoint {{knowledge_id: $target_id}})
-                    MERGE (source)-[relation:{relation['type']}]->(target)
-                    SET relation.confidence = $confidence, relation.source = 'llm-extraction',
-                        relation.evidence = $evidence, relation.chunk_id = $chunk_id,
-                        relation.page_start = $page_start, relation.page_end = $page_end,
-                        relation.document_title = $document_title
-                    RETURN count(relation) AS count
-                """, source_id=source_id, target_id=target_id,
-                    confidence=relation["confidence"], evidence=relation["evidence"], chunk_id=chunk["chunk_id"],
-                    page_start=chunk.get("page_start"), page_end=chunk.get("page_end"),
-                    document_title=chunk["document_title"], database_=settings.neo4j_database)
-                if record.records and record.records[0]["count"]:
-                    created_relations += 1
-        for name, detail in details.items():
-            if not detail["summary"] and detail["source_chunks"]:
-                detail["summary"] = f"本知识点来自课程资料《{detail['source_chunks'][0]['title']}》。"
-            if not detail["explanation"]:
-                detail["explanation"] = detail["summary"]
-            save_knowledge_detail(course_id, point_ids[name], detail)
-        result = {
-            "mode": "llm",
-            "knowledge_points": len(point_ids),
-            "mentions": created_mentions,
-            "relations": created_relations,
-        }
-        if len(point_ids) < 20:
-            result["warning"] = "本次抽取少于 20 个有原文引用的候选知识点，请按资料实际内容复核，不应凑数。"
-        return result
-    finally:
-        driver.close()
+
+    normalized = [(chunk, *_normalise_result(result, chunk["content"])) for chunk, result in extracted]
+
+    for chunk, points, _ in normalized:
+        for point in points:
+            knowledge_id = point_ids.setdefault(point["name"], _knowledge_id(course_id, point["name"]))
+            detail = details.setdefault(point["name"], {
+                "name": point["name"], "type": point["type"], "summary": point["summary"],
+                "explanation": point["explanation"], "key_points": [], "examples": [], "source_chunks": [],
+            })
+            if point["summary"] and not detail["summary"]:
+                detail["summary"] = point["summary"]
+            if point["explanation"] and len(point["explanation"]) > len(detail["explanation"]):
+                detail["explanation"] = point["explanation"]
+            detail["key_points"] = list(dict.fromkeys(detail["key_points"] + point["key_points"]))[:8]
+            detail["examples"] = list(dict.fromkeys(detail["examples"] + point["examples"]))[:5]
+            detail["source_chunks"].append({
+                "chunk_id": chunk["chunk_id"], "title": chunk["document_title"],
+                "page_start": chunk.get("page_start"), "page_end": chunk.get("page_end"),
+                "evidence": point["evidence"],
+            })
+            record = driver.execute_query("""
+                MATCH (course:Course {course_id: $course_id})
+                MERGE (point:KnowledgePoint {knowledge_id: $knowledge_id})
+                ON CREATE SET point.created_at = datetime()
+                SET point.name = $name, point.type = $point_type,
+                    point.status = 'candidate',
+                    point.confidence = $confidence,
+                    point.source = 'llm-extraction'
+                MERGE (course)-[:HAS_KNOWLEDGE_POINT]->(point)
+                WITH point
+                MATCH (chunk:Chunk {chunk_id: $chunk_id})
+                MERGE (chunk)-[mention:MENTIONS]->(point)
+                SET mention.confidence = $confidence, mention.source = 'llm-extraction', mention.evidence = $evidence
+                RETURN count(point) AS count
+            """, course_id=course_id, knowledge_id=knowledge_id, name=point["name"],
+                point_type=point["type"], confidence=point["confidence"], chunk_id=chunk["chunk_id"], evidence=point["evidence"],
+                database_=settings.neo4j_database)
+            if record.records and record.records[0]["count"]:
+                created_mentions += 1
+    for chunk, _, relations in normalized:
+        for relation in relations:
+            source_id = point_ids.get(relation["source"])
+            target_id = point_ids.get(relation["target"])
+            if not source_id or not target_id:
+                continue
+            record = driver.execute_query(f"""
+                MATCH (source:KnowledgePoint {{knowledge_id: $source_id}}),
+                      (target:KnowledgePoint {{knowledge_id: $target_id}})
+                MERGE (source)-[relation:{relation['type']}]->(target)
+                SET relation.confidence = $confidence, relation.source = 'llm-extraction',
+                    relation.evidence = $evidence, relation.chunk_id = $chunk_id,
+                    relation.page_start = $page_start, relation.page_end = $page_end,
+                    relation.document_title = $document_title
+                RETURN count(relation) AS count
+            """, source_id=source_id, target_id=target_id,
+                confidence=relation["confidence"], evidence=relation["evidence"], chunk_id=chunk["chunk_id"],
+                page_start=chunk.get("page_start"), page_end=chunk.get("page_end"),
+                document_title=chunk["document_title"], database_=settings.neo4j_database)
+            if record.records and record.records[0]["count"]:
+                created_relations += 1
+    for name, detail in details.items():
+        if not detail["summary"] and detail["source_chunks"]:
+            detail["summary"] = f"本知识点来自课程资料《{detail['source_chunks'][0]['title']}》。"
+        if not detail["explanation"]:
+            detail["explanation"] = detail["summary"]
+        save_knowledge_detail(course_id, point_ids[name], detail)
+    result = {
+        "mode": "llm",
+        "knowledge_points": len(point_ids),
+        "mentions": created_mentions,
+        "relations": created_relations,
+    }
+    if len(point_ids) < 20:
+        result["warning"] = "本次抽取少于 20 个有原文引用的候选知识点，请按资料实际内容复核，不应凑数。"
+    return result
 
 
 def extract_course_knowledge(
@@ -483,19 +478,16 @@ def _save_chunk_embeddings(embeddings: dict[str, list[float]], text_hashes: dict
     if not embeddings:
         return
     settings = get_settings()
-    driver = GraphDatabase.driver(settings.neo4j_uri, auth=(settings.neo4j_username, settings.neo4j_password))
-    try:
-        for chunk_id, embedding in embeddings.items():
-            driver.execute_query("""
-                MATCH (chunk:Chunk {chunk_id: $chunk_id})
-                SET chunk.embedding = $embedding, chunk.embedding_model = $model,
-                    chunk.embedding_dimensions = $dimensions, chunk.embedding_signature = $signature,
-                    chunk.embedding_text_hash = $text_hash
-            """, chunk_id=chunk_id, embedding=embedding, model=settings.embedding_model,
-                dimensions=len(embedding), signature=_embedding_signature(settings),
-                text_hash=text_hashes[chunk_id], database_=settings.neo4j_database)
-    finally:
-        driver.close()
+    driver = get_neo4j_driver()
+    for chunk_id, embedding in embeddings.items():
+        driver.execute_query("""
+            MATCH (chunk:Chunk {chunk_id: $chunk_id})
+            SET chunk.embedding = $embedding, chunk.embedding_model = $model,
+                chunk.embedding_dimensions = $dimensions, chunk.embedding_signature = $signature,
+                chunk.embedding_text_hash = $text_hash
+        """, chunk_id=chunk_id, embedding=embedding, model=settings.embedding_model,
+            dimensions=len(embedding), signature=_embedding_signature(settings),
+            text_hash=text_hashes[chunk_id], database_=settings.neo4j_database)
 
 
 def _cosine_similarity(left: list[float], right: list[float]) -> float:
@@ -505,17 +497,6 @@ def _cosine_similarity(left: list[float], right: list[float]) -> float:
     left_norm = sum(value * value for value in left) ** 0.5
     right_norm = sum(value * value for value in right) ** 0.5
     return dot / (left_norm * right_norm) if left_norm and right_norm else 0.0
-
-
-def _lexical_chunks(chunks: list[dict], question: str, limit: int = 5) -> list[dict]:
-    terms = re.findall(r"[\u4e00-\u9fff]{2,}|[A-Za-z0-9]{2,}", question.lower())
-    scored = []
-    for chunk in chunks:
-        content = (chunk["content"] or "").lower()
-        score = sum(content.count(term) for term in terms)
-        scored.append((score, chunk))
-    scored.sort(key=lambda item: item[0], reverse=True)
-    return [item[1] for item in scored[:limit] if item[0] > 0] or [item[1] for item in scored[:3]]
 
 
 def _semantic_chunks(chunks: list[dict], question: str) -> tuple[list[dict], str | None]:
@@ -544,12 +525,12 @@ def _semantic_chunks(chunks: list[dict], question: str) -> tuple[list[dict], str
         scored.sort(key=lambda item: item[0], reverse=True)
         return [item[1] for item in scored[:5]], cache_warning
     except RuntimeError as exc:
-        return _lexical_chunks(chunks, question), f'向量检索不可用，已降级为关键词检索：{exc}'
+        return lexical_chunks(chunks, question), f'向量检索不可用，已降级为关键词检索：{exc}'
 
 
 def answer_course_question(course_id: str, question: str, chapter_id: str | None = None) -> dict:
     settings = get_settings()
-    chunks = get_course_chunks(course_id, chapter_id)
+    chunks = get_course_chunks(course_id, chapter_id, include_embedding=True)
     if not settings.llm_api_key:
         from backend.database import ask_course_question
 

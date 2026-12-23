@@ -1,19 +1,33 @@
 from datetime import datetime, timezone
+from functools import lru_cache
 from uuid import uuid4
+
+from pymongo import MongoClient
 
 from backend.config import get_settings
 
 
-def _collection():
-    try:
-        from pymongo import MongoClient
+@lru_cache
+def _get_client():
+    settings = get_settings()
+    return MongoClient(settings.mongo_uri, serverSelectionTimeoutMS=1500)
 
-        settings = get_settings()
-        client = MongoClient(settings.mongo_uri, serverSelectionTimeoutMS=1500)
+
+def _database():
+    """Return the app database, or None when MongoDB is unavailable."""
+    try:
+        client = _get_client()
         client.admin.command("ping")
-        return client[settings.mongo_database]["knowledge_details"]
+        return client[get_settings().mongo_database]
     except Exception:
         return None
+
+
+def _collection():
+    database = _database()
+    if database is None:
+        return None
+    return database["knowledge_details"]
 
 
 def save_knowledge_detail(course_id: str, knowledge_id: str, detail: dict) -> bool:
@@ -91,14 +105,10 @@ def delete_course_data(course_id: str) -> int:
 
 
 def _versions_collection():
-    try:
-        from pymongo import MongoClient
-        settings = get_settings()
-        client = MongoClient(settings.mongo_uri, serverSelectionTimeoutMS=1500)
-        client.admin.command("ping")
-        return client[settings.mongo_database]["course_versions"]
-    except Exception:
+    database = _database()
+    if database is None:
         return None
+    return database["course_versions"]
 
 
 def save_course_version(course_id: str, snapshot: dict, user_id: int | None = None) -> dict | None:
