@@ -5,7 +5,7 @@ from fastapi import UploadFile
 import fitz
 from docx import Document as WordDocument
 from backend.config import get_settings
-from neo4j import GraphDatabase
+from backend.database import get_neo4j_driver
 
 
 UPLOAD_DIR = Path(__file__).resolve().parents[1] / "data" / "uploads"
@@ -79,10 +79,7 @@ async def save_and_extract_document(file: UploadFile, course_id: str = "course-a
     document_id = f"doc-upload-{uuid4().hex[:12]}"
 
     settings = get_settings()
-    driver = GraphDatabase.driver(
-        settings.neo4j_uri,
-        auth=(settings.neo4j_username, settings.neo4j_password),
-    )
+    driver = get_neo4j_driver()
     try:
         driver.execute_query(
             """
@@ -118,8 +115,6 @@ async def save_and_extract_document(file: UploadFile, course_id: str = "course-a
     except Exception:
         target.unlink(missing_ok=True)
         raise
-    finally:
-        driver.close()
 
     return {
         "filename": file.filename,

@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
@@ -45,10 +47,17 @@ def _run_extraction_job(job_id: str, course_id: str, chapter_id: str | None) -> 
 
 
 
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    ensure_demo_admin()
+    yield
+
+
 app = FastAPI(
     title="学有谱 · 学习诊断与个性化补学平台",
     description="A10赛题项目后端接口",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 
@@ -158,11 +167,6 @@ class KnowledgeDetailPayload(BaseModel):
     explanation: str = ""
     key_points: list[str] = Field(default_factory=list)
     examples: list[str] = Field(default_factory=list)
-
-
-@app.on_event("startup")
-def initialize_mysql() -> None:
-    ensure_demo_admin()
 
 
 @app.get("/")

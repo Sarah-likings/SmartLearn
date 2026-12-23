@@ -152,10 +152,6 @@ def ensure_demo_admin() -> None:
 
 def login_user(username: str, password: str) -> dict | None:
     with get_engine().connect() as connection:
-        row = connection.execute(text("""
-            SELECT id, username, display_name, role, status
-            FROM users WHERE username = :username AND password_hash = :legacy_hash
-        """), {"username": username, "legacy_hash": "__never__"}).first()
         full = connection.execute(text("SELECT id, username, display_name, role, status, password_hash FROM users WHERE username = :username"), {"username": username}).mappings().first()
         if not full:
             full = connection.execute(text("""
