@@ -47,7 +47,10 @@ h1 { margin-bottom: 8px; } .subtitle { color: #60758a; }
 .course-item{display:flex;align-items:center;gap:4px;margin:4px 0}.course-item .course-select{flex:1;text-align:left;margin:0}.course-item .course-action{padding:7px 9px;margin:0}.course-item .course-action:hover{background:#eaf2fb;color:#17324d}.course-item .course-action.danger:hover{background:#b42318;color:white}
 .course-item .course-select{width:auto;min-width:0;display:flex;align-items:center;gap:6px}.course-item .course-select span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.course-item .course-action{width:auto;flex:none;white-space:nowrap}.protected-user-label{display:inline-block;color:#60758a;font-size:12px;margin-right:8px}.chapter-line{flex-wrap:wrap}.chapter-line select,.chapter-line input{flex:1 1 180px;min-width:0}.chapter-line button{flex:none;white-space:nowrap}.chapter-line p{flex-basis:100%}
 .student-page{max-width:1500px}
-.student-page .student-sidebar{min-height:0;height:357px;max-height:none}
+.student-tab-bar{margin:16px 0 0 calc(24% + 28px);width:calc(76% - 28px);box-sizing:border-box;display:flex;gap:8px;flex-wrap:wrap}
+.student-tab-bar button{flex:none;padding:10px 18px;font-size:15px;font-weight:600}
+.student-tab-bar button.active{background:#246bce;color:white;border-color:#246bce}
+.student-page .student-sidebar{position:sticky;top:16px;min-height:0;height:auto;max-height:calc(100vh - 32px);overflow-y:auto}
 .student-page .student-learning-grid{margin-left:0;width:100%;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .student-page .student-content,.student-page .student-summary{width:calc(76% - 28px)}
 .student-page .student-detail{margin-left:calc(50% + 8px);width:calc(50% - 8px);box-sizing:border-box}
@@ -62,7 +65,7 @@ h1 { margin-bottom: 8px; } .subtitle { color: #60758a; }
 .student-knowledge-card .relation-title{border-top:1px solid #e4edf5;padding-top:16px;margin-top:20px}
 .student-detail-card{margin:0;min-height:140px;flex:1 1 auto;overflow:auto}.student-detail-card h2{margin-top:0}.student-detail-card h3{margin:6px 0;font-size:16px}.student-detail-card p{margin:4px 0;color:#60758a}
 .student-detail-card h4{margin:14px 0 6px;color:#17324d}.student-detail-card ul{margin:6px 0;padding-left:22px;color:#60758a}.student-detail-card li{margin:4px 0}.detail-summary{font-weight:700;color:#246bce!important}.storage-badge{display:inline-block;margin-top:12px;padding:4px 8px;border-radius:999px;background:#e8f7ef;color:#2e9b6d}
-@media(max-width:800px){.student-content,.student-learning-grid{margin-left:0;width:100%}.student-learning-grid{grid-template-columns:1fr}.student-graph-card .graph-container{height:420px}.student-right-column{height:auto}.student-knowledge-card{min-height:420px}.student-detail-card{flex-basis:auto}}
+@media(max-width:800px){.student-content,.student-learning-grid,.student-tab-bar{margin-left:0;width:100%}.student-learning-grid{grid-template-columns:1fr}.student-graph-card .graph-container{height:420px}.student-right-column{height:auto}.student-knowledge-card{min-height:420px}.student-detail-card{flex-basis:auto}}
 @media(max-width:800px){.student-page .student-detail{margin-left:0;width:100%}}
 
 .course-select{display:flex;align-items:center;justify-content:space-between;gap:8px}.course-select small,.chapter-header h2 small{font-size:11px;font-weight:600;white-space:nowrap}.course-published{color:#2e9b6d}.course-draft{color:#b7791f}.publish-button{background:#246bce;color:white}.publish-button:hover{background:#1857a7}
